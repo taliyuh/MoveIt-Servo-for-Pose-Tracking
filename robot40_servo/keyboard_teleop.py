@@ -28,7 +28,7 @@ KEY_BINDINGS = {
 # interface + limits
 SPEED_STEP = 0.05
 MIN_SPEED = 0.05
-MAX_SPEED = 1.5
+MAX_SPEED = 0.5
 
 HELP_TEXT = """
 ╔═══════════════════════════════════════════════════╗
@@ -37,8 +37,8 @@ HELP_TEXT = """
 ║  Translation             Rotation                 ║
 ║  ──────────              ────────                 ║
 ║  w / s  — +X / -X       u / o  — +Roll  / -Roll   ║
-║  a / d  — +Y / -Y       i / k  — +Pitch / -Pitch  ║
-║  q / e  — +Z / -Z       j / l  — +Yaw   / -Yaw    ║
+║  q / e  — +Y / -Y       i / k  — +Pitch / -Pitch  ║
+║  a / d  — +Z / -Z       j / l  — +Yaw   / -Yaw    ║
 ║                                                   ║
 ║  Speed control                                    ║
 ║  ─────────────                                    ║
@@ -58,8 +58,8 @@ class KeyboardTeleop(Node):
         super().__init__('keyboard_teleop')
 
         self.command_frame = 'right_arm_base_link'
-        self.linear_scale = 0.3
-        self.angular_scale = 0.7
+        self.linear_scale = 0.1
+        self.angular_scale = 0.3
         self.publish_rate = 30.0
 
         self.twist_pub = self.create_publisher(

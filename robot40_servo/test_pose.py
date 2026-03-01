@@ -19,14 +19,14 @@ def main():
     pose.header.frame_id = 'base_link' 
     pose.header.stamp = node.get_clock().now().to_msg()
     
-    pose.pose.position.x = 0.523
-    pose.pose.position.y = -0.119
-    pose.pose.position.z = 1.177
+    pose.pose.position.x = 0.341
+    pose.pose.position.y = -0.003
+    pose.pose.position.z = 1.126
     
-    pose.pose.orientation.x = -0.702
-    pose.pose.orientation.y = 0.712
-    pose.pose.orientation.z = -0.010
-    pose.pose.orientation.w = 0.10
+    pose.pose.orientation.x = 0.511
+    pose.pose.orientation.y = 0.510
+    pose.pose.orientation.z = 0.497
+    pose.pose.orientation.w = 0.481
     
     node.get_logger().info(f"Pos: [{pose.pose.position.x}, {pose.pose.position.y}, {pose.pose.position.z}]")
     node.get_logger().info(f"Ori: [{pose.pose.orientation.x}, {pose.pose.orientation.y}, {pose.pose.orientation.z}, {pose.pose.orientation.w}]")

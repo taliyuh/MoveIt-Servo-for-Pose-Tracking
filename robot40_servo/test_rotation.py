@@ -51,6 +51,10 @@ def main():
         pose.pose.orientation.z = new_quat[2]
         pose.pose.orientation.w = new_quat[3]
         
+        node.get_logger().info("-" * 30)
+        node.get_logger().info(f"Current Z: {t.transform.translation.z:.3f}")
+        node.get_logger().info(f"Target Z:  {pose.pose.position.z:.3f}")
+        node.get_logger().info("-" * 30)
         node.get_logger().info("-" * 40)
         node.get_logger().info("Sending safe 15-degree rotation on Z-axis...")
         node.get_logger().info(f"Target Z Pos: {pose.pose.position.z:.3f} (Unchanged)")

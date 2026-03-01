@@ -23,19 +23,26 @@ class ServoPoseInterface(Node):
         self.ee_frame = self.declare_parameter("ee_frame", "right_arm_tool0").value
         self.planning_frame = self.declare_parameter("planning_frame", "base_link").value
         self.control_rate = self.declare_parameter("control_rate", 20.0).value
-        self.kp_linear = self.declare_parameter("kp_linear", 0.5).value
-        self.ki_linear = self.declare_parameter("ki_linear", 0.0).value
-        self.kd_linear = self.declare_parameter("kd_linear", 0.1).value
+        self.kp_x = self.declare_parameter("kp_x", 0.5).value
+        self.ki_x = self.declare_parameter("ki_x", 0.0).value
+        self.kd_x = self.declare_parameter("kd_x", 0.1).value
+        self.kp_y = self.declare_parameter("kp_y", 0.5).value
+        self.ki_y = self.declare_parameter("ki_y", 0.0).value
+        self.kd_y = self.declare_parameter("kd_y", 0.1).value
+        self.kp_z = self.declare_parameter("kp_z", 0.5).value
+        self.ki_z = self.declare_parameter("ki_z", 0.0).value
+        self.kd_z = self.declare_parameter("kd_z", 0.1).value
         self.kp_angular = self.declare_parameter("kp_angular", 0.5).value
         self.ki_angular = self.declare_parameter("ki_angular", 0.0).value
         self.kd_angular = self.declare_parameter("kd_angular", 0.05).value
+        self.min_linear_vel = self.declare_parameter("min_linear_vel", 0.05).value
         self.max_linear_vel = self.declare_parameter("max_linear_vel", 0.3).value
         self.max_angular_vel = self.declare_parameter("max_angular_vel", 0.8).value
         self.pos_tol = self.declare_parameter("position_tolerance", 0.005).value
         self.ori_tol = self.declare_parameter("orientation_tolerance", 0.05).value
-        self.integral_windup_limit = self.declare_parameter("integral_windup_limit", 0.5).value
+        self.integral_windup_limit = self.declare_parameter("integral_windup_limit", 0.1).value
         self.auto_start = self.declare_parameter("auto_start", True).value
-        self.servo_controller_name = self.declare_parameter("servo_controller_name", "forward_position_controller").value
+        self.servo_controller_name = self.declare_parameter("servo_controller_name", "forward_velocity_controller").value
         self.vel_filter_alpha = self.declare_parameter("velocity_filter_alpha", 0.3).value
         
         # servo state
@@ -43,6 +50,7 @@ class ServoPoseInterface(Node):
         self.servo_active = False
         self.control_timer = None
         self.was_at_target = False
+        self.is_idle = True
         
         # pid state
         self.prev_pos_error = None
@@ -247,9 +255,9 @@ class ServoPoseInterface(Node):
         return True
 
     # checks if stopping was successfull
-    def _on_stop_done(self, furute):
+    def _on_stop_done(self, future):
         try:
-            res = furute.result()
+            res = future.result()
             if res.ok:
                 self.servo_active = False
                 self.get_logger().info("Servo stopped")
@@ -268,6 +276,7 @@ class ServoPoseInterface(Node):
         
         self.target_pose = pose
         self.was_at_target = False
+        self.is_idle = False
         self.prev_pos_error = None
         self.prev_ori_error = None
         self.prev_time = None
@@ -320,14 +329,20 @@ class ServoPoseInterface(Node):
     def _control_loop(self):
         # if no target, then don't send movement commands
         if self.target_pose is None:
-            self._send_zero_twist()
+            if not self.is_idle:
+                self._send_zero_twist()
+                self.is_idle = True
             return
         
         # if at cant get curret pose, also do nothing
         current_pose = self.get_current_pose()
         if current_pose is None:
-            self._send_zero_twist()
+            if not self.is_idle:
+                self._send_zero_twist()
+                self.is_idle = True
             return
+            
+        self.is_idle = False
         
         # get errrors
         pos_error, ori_error = compute_pose_error(current_pose.pose, self.target_pose.pose)
@@ -337,9 +352,12 @@ class ServoPoseInterface(Node):
         # if withing tolerance, then good, but only once
         if pos_dist < self.pos_tol and ori_dist < self.ori_tol:
             if not self.was_at_target:
-                self.get_logger().info("Target pose reached!", throttle_duration_sec=1.0)
+                self.get_logger().info("Target pose reached!")
                 self.was_at_target = True
-            self._send_zero_twist()
+                self._send_zero_twist()
+                self.is_idle = True
+                # clear target so arm doesn't chase it after teleop
+                self.target_pose = None
             return
             
         self.was_at_target = False
@@ -356,6 +374,8 @@ class ServoPoseInterface(Node):
                         throttle_duration_sec=1.0
                     )
                     self._send_zero_twist()
+                    self.target_pose = None
+                    self.is_idle = True
                     return
             else:
                 self.error_increasing_count = 0
@@ -382,15 +402,9 @@ class ServoPoseInterface(Node):
             pos_error_derivative = np.zeros(3)
             ori_error_derivative = np.zeros(3)
         
-        # integral term (always active)
+        # calculate unconditional integral term
         self.pos_error_integral += pos_error * dt
         self.ori_error_integral += ori_error * dt
-        
-        for i in range(3):
-            if abs(pos_error[i]) < self.pos_tol:
-                self.pos_error_integral[i] = 0.0
-            if abs(ori_error[i]) < self.ori_tol:
-                self.ori_error_integral[i] = 0.0
         
         # anti windup
         self.pos_error_integral = np.clip(
@@ -404,11 +418,16 @@ class ServoPoseInterface(Node):
         self.prev_ori_error = ori_error.copy()
         self.prev_time = current_time
         
+        # create gain arrays
+        kp_pos = np.array([self.kp_x, self.kp_y, self.kp_z])
+        ki_pos = np.array([self.ki_x, self.ki_y, self.ki_z])
+        kd_pos = np.array([self.kd_x, self.kd_y, self.kd_z])
+        
         # pid
         linear_vel = (
-            self.kp_linear * pos_error + 
-            self.ki_linear * self.pos_error_integral +
-            self.kd_linear * pos_error_derivative
+            kp_pos * pos_error + 
+            ki_pos * self.pos_error_integral +
+            kd_pos * pos_error_derivative
         )
         angular_vel = (
             self.kp_angular * ori_error + 
@@ -416,9 +435,19 @@ class ServoPoseInterface(Node):
             self.kd_angular * ori_error_derivative
         )
         
-        # invert y and z (idk why but necessary)
+        # invert y and z (empirically necessary due to frame convention mismatch)
         linear_vel[1] = -linear_vel[1]
         linear_vel[2] = -linear_vel[2]
+        
+        # same inversion needed for angular velocity (confirmed by diagnostic logs:
+        # X-axis orientation converges, Y and Z diverge without inversion)
+        angular_vel[1] = -angular_vel[1]
+        angular_vel[2] = -angular_vel[2]
+        
+        # enforce minimum linear velocity to overcome deadbands
+        lin_vel_norm = np.linalg.norm(linear_vel)
+        if 1e-4 < lin_vel_norm < self.min_linear_vel:
+            linear_vel = (linear_vel / lin_vel_norm) * self.min_linear_vel
         
         # velocities limits
         linear_vel = clamp_velocity(linear_vel, self.max_linear_vel)
@@ -435,11 +464,15 @@ class ServoPoseInterface(Node):
         self.prev_linear_vel = linear_vel.copy()
         self.prev_angular_vel = angular_vel.copy()
         
-        # terminal info
+        # terminal info - DEBUG: showing full angular velocity and orientation error vector
+        target_q = self.target_pose.pose.orientation
         self.get_logger().info(
-            f"VelCmd: [{linear_vel[0]:.2f}, {linear_vel[1]:.2f}, {linear_vel[2]:.2f}] | "
-            f"PosErr: {pos_dist:.3f}m | Int: ALWAYS_ON | "
-            f"I_accum: [{np.linalg.norm(self.pos_error_integral):.3f}]",
+            f"LinVel: [{linear_vel[0]:.3f}, {linear_vel[1]:.3f}, {linear_vel[2]:.3f}] | "
+            f"AngVel: [{angular_vel[0]:.3f}, {angular_vel[1]:.3f}, {angular_vel[2]:.3f}] | "
+            f"PosErr: {pos_dist:.3f}m | OriErr: {ori_dist:.3f}rad\n"
+            f"  OriErrVec: [{ori_error[0]:.4f}, {ori_error[1]:.4f}, {ori_error[2]:.4f}] | "
+            f"CurrOri: [{current_pose.pose.orientation.x:.3f}, {current_pose.pose.orientation.y:.3f}, {current_pose.pose.orientation.z:.3f}, {current_pose.pose.orientation.w:.3f}] | "
+            f"TgtOri: [{target_q.x:.3f}, {target_q.y:.3f}, {target_q.z:.3f}, {target_q.w:.3f}]",
             throttle_duration_sec=1.0
         )
         
