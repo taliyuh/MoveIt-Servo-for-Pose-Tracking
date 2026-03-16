@@ -76,30 +76,36 @@ def generate_launch_description():
         executable="servo_pose_node",
         name="servo_pose_interface",
         parameters=[
-            {"control_rate": 30.0},
-            # x axis PID       
-            {"kp_x": 0.5},
+            {"control_rate": 100.0},
+            {"auto_start": False},
+            
+            {"derivative_filter_alpha": 0.2}, 
+            
+            {"kp_x": 3.5},
             {"ki_x": 0.0},
-            {"kd_x": 0.8},
-            # y axis PID
-            {"kp_y": 0.5},
+            {"kd_x": 0.0},
+            
+            {"kp_y": 3.5},
             {"ki_y": 0.0},
-            {"kd_y": 0.8},
-            # z axis PID
-            {"kp_z": 1.5},
-            {"ki_z": 0.3},
-            {"kd_z": 0.3},
-            # angular PID
-            {"kp_angular": 0.5},
-            {"ki_angular": 0.1},
-            {"kd_angular": 0.4},
+            {"kd_y": 0.1},
+            
+            {"kp_z": 3.5},
+            {"ki_z": 0.0},
+            {"kd_z": 0.1},
+            
+            
+            {"kp_angular": 2.0},
+            {"ki_angular": 0.0}, 
+            {"kd_angular": 0.0},
+            
             # limits
-            {"min_linear_vel": 0.035},
-            {"max_linear_vel": 3.0},
-            {"max_angular_vel": 4.0},
-            {"position_tolerance": 0.005},   
-            {"orientation_tolerance": 0.05},
-            {"velocity_filter_alpha": 0.4},
+            {"min_linear_vel": 0.01}, 
+            {"max_linear_vel": 0.1}, #standard 0.2?
+            {"max_angular_vel": 0.3},
+            {"position_tolerance": 0.001},   
+            {"orientation_tolerance": 0.01},
+            {"max_linear_accel": 2.0},
+            {"max_angular_accel": 1.0},
             {"servo_controller_name": "forward_velocity_controller"},
         ],
         output="screen",

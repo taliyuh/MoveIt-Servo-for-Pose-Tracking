@@ -54,5 +54,5 @@ servo_pose_tracking:
       scene_collision_proximity_threshold: 0.02
       
       ## Smoothing
-      use_smoothing: true
+      use_smoothing: false
       smoothing_filter_plugin_name: "online_signal_smoothing::ButterworthFilterPlugin"

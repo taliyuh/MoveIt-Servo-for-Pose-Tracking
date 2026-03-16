@@ -41,7 +41,7 @@ def main():
         ]
         
         r_current = R.from_quat(current_quat)
-        r_offset = R.from_euler('z', 15, degrees=True)
+        r_offset = R.from_euler('z', 20, degrees=True)
         
         r_target = r_current * r_offset
         

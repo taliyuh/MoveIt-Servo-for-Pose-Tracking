@@ -8,20 +8,22 @@ import tty
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import TwistStamped
+from robot40_servo.core_control import ServoClient, GripperClient
+from rclpy.signals import SignalHandlerOptions
 
 KEY_BINDINGS = {
     'w': ( 1,  0,  0,  0,  0,  0),
     's': (-1,  0,  0,  0,  0,  0),
-    'a': ( 0,  1,  0,  0,  0,  0),
-    'd': ( 0, -1,  0,  0,  0,  0),
+    'a': ( 0,  -1,  0,  0,  0,  0),
+    'd': ( 0, 1,  0,  0,  0,  0),
     'q': ( 0,  0,  1,  0,  0,  0),
     'e': ( 0,  0, -1,  0,  0,  0),
     'u': ( 0,  0,  0,  1,  0,  0),
     'o': ( 0,  0,  0, -1,  0,  0),
-    'i': ( 0,  0,  0,  0,  1,  0),
-    'k': ( 0,  0,  0,  0, -1,  0),
-    'j': ( 0,  0,  0,  0,  0,  1),
-    'l': ( 0,  0,  0,  0,  0, -1),
+    'j': ( 0,  0,  0,  0,  1,  0),
+    'l': ( 0,  0,  0,  0, -1,  0),
+    'i': ( 0,  0,  0,  0,  0,  1),
+    'k': ( 0,  0,  0,  0,  0, -1),
 }
 
 
@@ -61,6 +63,8 @@ class KeyboardTeleop(Node):
         self.linear_scale = 0.1
         self.angular_scale = 0.3
         self.publish_rate = 30.0
+
+        self.servo = ServoClient(self)
 
         self.twist_pub = self.create_publisher(
             TwistStamped, '/servo_node/delta_twist_cmds', 1
@@ -128,23 +132,27 @@ class KeyboardTeleop(Node):
             end='', flush=True
         )
 
-
 def main(args=None):
-    rclpy.init(args=args)
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    
     node = KeyboardTeleop()
+    node.servo.set_state(True)
     tty.setcbreak(sys.stdin.fileno())
+    
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
-    # finally so that terminal settings are always restored
     finally:
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, node.old_settings)
+
+        node.servo.set_state(False)
         node.destroy_node()
+        
         if rclpy.ok():
             rclpy.shutdown()
+            
         print('\nKeyboard teleop stopped.')
-
 
 if __name__ == '__main__':
     main()
