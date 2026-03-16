@@ -76,22 +76,22 @@ def generate_launch_description():
         executable="servo_pose_node",
         name="servo_pose_interface",
         parameters=[
-            {"control_rate": 100.0},
+            {"control_rate": 30.0},
             {"auto_start": False},
             
-            {"derivative_filter_alpha": 0.2}, 
+            {"derivative_filter_alpha": 0.1}, 
             
-            {"kp_x": 3.5},
+            {"kp_x": 5.0},
             {"ki_x": 0.0},
-            {"kd_x": 0.0},
+            {"kd_x": 0.4},
             
-            {"kp_y": 3.5},
+            {"kp_y": 5.0},
             {"ki_y": 0.0},
-            {"kd_y": 0.1},
+            {"kd_y": 0.4},
             
-            {"kp_z": 3.5},
+            {"kp_z": 5.0},
             {"ki_z": 0.0},
-            {"kd_z": 0.1},
+            {"kd_z": 0.4},
             
             
             {"kp_angular": 2.0},
@@ -99,12 +99,12 @@ def generate_launch_description():
             {"kd_angular": 0.0},
             
             # limits
-            {"min_linear_vel": 0.01}, 
-            {"max_linear_vel": 0.1}, #standard 0.2?
+            {"min_linear_vel": 0.05}, 
+            {"max_linear_vel": 0.3}, #standard 0.2?
             {"max_angular_vel": 0.3},
             {"position_tolerance": 0.001},   
             {"orientation_tolerance": 0.01},
-            {"max_linear_accel": 2.0},
+            {"max_linear_accel": 1.5},
             {"max_angular_accel": 1.0},
             {"servo_controller_name": "forward_velocity_controller"},
         ],

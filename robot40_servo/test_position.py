@@ -47,9 +47,9 @@ def main():
         # target_pose.pose.position.z = t.transform.translation.z - 0.15
         # target_pose.pose.orientation = t.transform.rotation
 
-        target_pose.pose.position.x = t.transform.translation.x - 0.05
-        target_pose.pose.position.y = t.transform.translation.y + 0.05
-        target_pose.pose.position.z = t.transform.translation.z - 0.05
+        target_pose.pose.position.x = t.transform.translation.x 
+        target_pose.pose.position.y = t.transform.translation.y - 0.3
+        target_pose.pose.position.z = t.transform.translation.z 
         target_pose.pose.orientation = t.transform.rotation
         
         # 2. Send the command

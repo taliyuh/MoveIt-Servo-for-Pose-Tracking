@@ -489,12 +489,21 @@ class ServoPoseInterface(Node):
         target_angular_vel[1] = -target_angular_vel[1]
         target_angular_vel[2] = -target_angular_vel[2]
         
-        lin_vel_norm = np.linalg.norm(target_linear_vel)
-        if 1e-4 < lin_vel_norm < self.min_linear_vel:
-            target_linear_vel = (target_linear_vel / lin_vel_norm) * self.min_linear_vel
+        # Zero out commands for axes already at target — prevents multi-axis
+        # twist conflicts in the Jacobian (matching keyboard_teleop behavior
+        # of sending only single-axis twists).
+        for i in range(3):
+            if abs(pos_error[i]) < self.pos_tol:
+                target_linear_vel[i] = 0.0
+                self.current_linear_vel[i] = 0.0  # also reset rate limiter state
+            if abs(ori_error[i]) < self.ori_tol:
+                target_angular_vel[i] = 0.0
+                self.current_angular_vel[i] = 0.0
         
-        target_linear_vel = clamp_velocity(target_linear_vel, self.max_linear_vel)
-        target_angular_vel = clamp_velocity(target_angular_vel, self.max_angular_vel)
+        # Per-axis clamping: each axis gets its own velocity budget
+        # Prevents a dominant axis from starving cross-axis corrections
+        target_linear_vel = np.clip(target_linear_vel, -self.max_linear_vel, self.max_linear_vel)
+        target_angular_vel = np.clip(target_angular_vel, -self.max_angular_vel, self.max_angular_vel)
         
         max_dv_linear = self.max_linear_accel * dt
         max_dv_angular = self.max_angular_accel * dt
@@ -502,11 +511,21 @@ class ServoPoseInterface(Node):
         delta_v_linear = target_linear_vel - self.current_linear_vel
         delta_v_angular = target_angular_vel - self.current_angular_vel
         
+        # Per-axis acceleration limiting
         delta_v_linear = np.clip(delta_v_linear, -max_dv_linear, max_dv_linear)
         delta_v_angular = np.clip(delta_v_angular, -max_dv_angular, max_dv_angular)
         
         self.current_linear_vel += delta_v_linear
         self.current_angular_vel += delta_v_angular
+        
+        # Deadband compensation: if error exists on an axis but velocity is too
+        # small for the robot to actually move, boost to min_linear_vel.
+        # Uses pos_error (pre-negation) to determine direction; the sign flip
+        # for Y/Z is applied via np.sign of current_linear_vel's target.
+        for i in range(3):
+            if abs(pos_error[i]) > self.pos_tol:
+                if 0 < abs(self.current_linear_vel[i]) < self.min_linear_vel:
+                    self.current_linear_vel[i] = np.sign(self.current_linear_vel[i]) * self.min_linear_vel
         
         twist = TwistStamped()
         twist.header.frame_id = self.planning_frame
