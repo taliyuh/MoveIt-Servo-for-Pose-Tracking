@@ -40,9 +40,9 @@ class ServoPoseInterface(Node):
         self.max_angular_vel = self.declare_parameter("max_angular_vel", 0.3).value
         self.max_linear_accel = self.declare_parameter("max_linear_accel", 0.5).value
         self.max_angular_accel = self.declare_parameter("max_angular_accel", 1.0).value
-        self.pos_tol = self.declare_parameter("position_tolerance", 0.005).value
+        self.pos_tol = self.declare_parameter("position_tolerance", 0.002).value
         self.ori_tol = self.declare_parameter("orientation_tolerance", 0.05).value
-        self.integral_windup_limit = self.declare_parameter("integral_windup_limit", 0.1).value
+        self.integral_windup_limit = self.declare_parameter("integral_windup_limit", 0.5).value
         self.auto_start = self.declare_parameter("auto_start", False).value
         self.servo_controller_name = self.declare_parameter("servo_controller_name", "forward_velocity_controller").value
         
@@ -279,19 +279,33 @@ class ServoPoseInterface(Node):
         except Exception as e:
              self.get_logger().error(f"Stop service failed: {e}")
 
+    def _transform_pose_to_planning_frame(self, pose: PoseStamped) -> PoseStamped:
+        """Transform a pose into the planning_frame using TF2."""
+        if pose.header.frame_id == self.planning_frame:
+            return pose
+        try:
+            return self.tf_buffer.transform(pose, self.planning_frame, timeout=Duration(seconds=0.1))
+        except Exception as e:
+            self.get_logger().error(f"Failed to transform pose from {pose.header.frame_id} to {self.planning_frame}: {e}")
+            return None
+
     def set_target_pose(self, pose: PoseStamped):
         if not self.servo_active:
             self.get_logger().warn("Servo not active yet, but saving target pose.", throttle_duration_sec=2.0)
-        if pose.header.frame_id != self.planning_frame:
-            self.get_logger().warn(f"Pose frame {pose.header.frame_id} != planning frame {self.planning_frame}", throttle_duration_sec=2.0)
+        
+        # Transform pose into planning_frame (right_arm_base_link)
+        transformed = self._transform_pose_to_planning_frame(pose)
+        if transformed is None:
+            self.get_logger().error("Could not transform target pose, ignoring.")
+            return
             
         is_new_macro_target = True
         if self.target_pose is not None:
-            pos_dist, ori_dist = pose_distance(self.target_pose.pose, pose.pose)
+            pos_dist, ori_dist = pose_distance(self.target_pose.pose, transformed.pose)
             if pos_dist < 0.05 and ori_dist < 0.1:
                 is_new_macro_target = False
 
-        self.target_pose = pose
+        self.target_pose = transformed
         self.was_at_target = False
         self.is_idle = False
         
@@ -312,8 +326,8 @@ class ServoPoseInterface(Node):
             self.get_logger().info(
                 f"\n\n{'='*50}\n"
                 f"  NEW MACRO TARGET POSE RECEIVED\n"
-                f"  Position: [{pose.pose.position.x:.3f}, {pose.pose.position.y:.3f}, {pose.pose.position.z:.3f}]\n"
-                f"  Frame: {pose.header.frame_id}\n"
+                f"  Position: [{transformed.pose.position.x:.3f}, {transformed.pose.position.y:.3f}, {transformed.pose.position.z:.3f}]\n"
+                f"  Frame: {transformed.header.frame_id} (original: {pose.header.frame_id})\n"
                 f"{'='*50}\n"
             )
 
@@ -484,11 +498,15 @@ class ServoPoseInterface(Node):
             self.kd_angular * ori_error_derivative
         )
         
+        
+        # Frame convention fix: base_link Y/Z vs arm base frame.
+        # MoveIt Servo with robot_link_command_frame=base_link needs
+        # Y and Z negated due to the 135° X-rotation on the arm mount.
         target_linear_vel[1] = -target_linear_vel[1]
         target_linear_vel[2] = -target_linear_vel[2]
         target_angular_vel[1] = -target_angular_vel[1]
         target_angular_vel[2] = -target_angular_vel[2]
-        
+
         # Zero out commands for axes already at target — prevents multi-axis
         # twist conflicts in the Jacobian (matching keyboard_teleop behavior
         # of sending only single-axis twists).
