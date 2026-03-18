@@ -10,6 +10,7 @@ from tf2_ros import Buffer, TransformListener
 import tf2_geometry_msgs
 import numpy as np
 from std_msgs.msg import Int8
+from scipy.spatial.transform import Rotation as R
 
 from .utils import compute_pose_error, clamp_velocity, pose_distance
 
@@ -84,6 +85,12 @@ class ServoPoseInterface(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         
+        # Frame correction: rotation from base_link to right_arm_base_link.
+        # Replaces the old sign-flip approximation (Rx(180°)) with the
+        # actual rotation (Rx(135°)), eliminating Y↔Z cross-coupling.
+        self.frame_correction_R = None
+        self._frame_correction_timer = self.create_timer(1.0, self._cache_frame_correction)
+        
         # publishers
         self.twist_pub = self.create_publisher(
             TwistStamped, 
@@ -142,6 +149,33 @@ class ServoPoseInterface(Node):
         if self.auto_start:
             self.get_logger().info("Starting servo group...")
             self.start_timer = self.create_timer(2.0, self.auto_start_servo)
+
+    def _cache_frame_correction(self):
+        """Cache the rotation matrix from base_link to right_arm_base_link.
+        
+        This replaces the old Rx(180°) sign-flip approximation with the
+        actual Rx(135°) rotation, eliminating Y↔Z cross-axis coupling.
+        The mount joint is fixed, so this only needs to run once.
+        """
+        try:
+            t = self.tf_buffer.lookup_transform(
+                "right_arm_base_link", "base_link",
+                rclpy.time.Time(), timeout=Duration(seconds=0.5)
+            )
+            q = t.transform.rotation
+            self.frame_correction_R = R.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
+            self._frame_correction_timer.cancel()
+            self.get_logger().info(
+                f"Frame correction matrix cached (base_link → right_arm_base_link):\n"
+                f"  {self.frame_correction_R[0]}\n"
+                f"  {self.frame_correction_R[1]}\n"
+                f"  {self.frame_correction_R[2]}"
+            )
+        except Exception as e:
+            self.get_logger().warn(
+                f"Waiting for TF to cache frame correction: {e}",
+                throttle_duration_sec=2.0
+            )
 
     def _servo_status_cb(self, msg):
         self.current_servo_status = msg.data
@@ -438,17 +472,6 @@ class ServoPoseInterface(Node):
             
         pos_error_derivative = self.filtered_pos_error_derivative
         ori_error_derivative = self.filtered_ori_error_derivative
-        
-        # Zero-crossing reset: clear per-axis integral when error changes sign
-        # Prevents integral from causing overshoot after crossing target
-        if self.prev_pos_error is not None:
-            for i in range(3):
-                if pos_error[i] * self.prev_pos_error[i] < 0:
-                    self.pos_error_integral[i] = 0.0
-        if self.prev_ori_error is not None:
-            for i in range(3):
-                if ori_error[i] * self.prev_ori_error[i] < 0:
-                    self.ori_error_integral[i] = 0.0
 
         # CONDITIONAL INTEGRAL: Only accumulate when close to target
         # During fast approach, integral stays zero to prevent overshoot
@@ -498,14 +521,18 @@ class ServoPoseInterface(Node):
             self.kd_angular * ori_error_derivative
         )
         
-        
-        # Frame convention fix: base_link Y/Z vs arm base frame.
-        # MoveIt Servo with robot_link_command_frame=base_link needs
-        # Y and Z negated due to the 135° X-rotation on the arm mount.
-        target_linear_vel[1] = -target_linear_vel[1]
-        target_linear_vel[2] = -target_linear_vel[2]
-        target_angular_vel[1] = -target_angular_vel[1]
-        target_angular_vel[2] = -target_angular_vel[2]
+        # Frame correction: rotate PID velocity from base_link into the
+        # arm's Jacobian frame (right_arm_base_link) using the actual
+        # rotation matrix instead of the crude Rx(180°) sign-flip.
+        if self.frame_correction_R is not None:
+            target_linear_vel = self.frame_correction_R @ target_linear_vel
+            target_angular_vel = self.frame_correction_R @ target_angular_vel
+        else:
+            # Fallback to sign flip until TF is available
+            target_linear_vel[1] = -target_linear_vel[1]
+            target_linear_vel[2] = -target_linear_vel[2]
+            target_angular_vel[1] = -target_angular_vel[1]
+            target_angular_vel[2] = -target_angular_vel[2]
 
         # Zero out commands for axes already at target — prevents multi-axis
         # twist conflicts in the Jacobian (matching keyboard_teleop behavior
