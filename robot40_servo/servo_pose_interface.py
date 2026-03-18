@@ -475,17 +475,23 @@ class ServoPoseInterface(Node):
 
         # CONDITIONAL INTEGRAL: Only accumulate when close to target
         # During fast approach, integral stays zero to prevent overshoot
-        # Near target (stuck in deadband), integral engages to push through
+        # Near target, integral engages but resets on axes that reach tolerance.
         integral_activation_dist = 0.02  # meters
-        if pos_dist < integral_activation_dist:
-            self.pos_error_integral += pos_error * dt
-        else:
-            self.pos_error_integral = np.zeros(3)  # Reset during approach
         
-        if ori_dist < 0.05:
-            self.ori_error_integral += ori_error * dt
-        else:
-            self.ori_error_integral = np.zeros(3)
+        for i in range(3):
+            if abs(pos_error[i]) < self.pos_tol:
+                self.pos_error_integral[i] = 0.0
+            elif pos_dist < integral_activation_dist:
+                self.pos_error_integral[i] += pos_error[i] * dt
+            else:
+                self.pos_error_integral[i] = 0.0
+                
+            if abs(ori_error[i]) < self.ori_tol:
+                self.ori_error_integral[i] = 0.0
+            elif ori_dist < 0.05:
+                self.ori_error_integral[i] += ori_error[i] * dt
+            else:
+                self.ori_error_integral[i] = 0.0
         
         self.pos_error_integral = np.clip(
             self.pos_error_integral, -self.integral_windup_limit, self.integral_windup_limit
@@ -520,33 +526,23 @@ class ServoPoseInterface(Node):
             self.ki_angular * self.ori_error_integral +
             self.kd_angular * ori_error_derivative
         )
-        
-        # Frame correction: rotate PID velocity from base_link into the
-        # arm's Jacobian frame (right_arm_base_link) using the actual
-        # rotation matrix instead of the crude Rx(180°) sign-flip.
-        if self.frame_correction_R is not None:
-            target_linear_vel = self.frame_correction_R @ target_linear_vel
-            target_angular_vel = self.frame_correction_R @ target_angular_vel
-        else:
-            # Fallback to sign flip until TF is available
-            target_linear_vel[1] = -target_linear_vel[1]
-            target_linear_vel[2] = -target_linear_vel[2]
-            target_angular_vel[1] = -target_angular_vel[1]
-            target_angular_vel[2] = -target_angular_vel[2]
 
-        # Zero out commands for axes already at target — prevents multi-axis
-        # twist conflicts in the Jacobian (matching keyboard_teleop behavior
-        # of sending only single-axis twists).
+        # Base-link processing (Deadband & Zeroing)
+        # Prevents multi-axis twist conflicts and handles zero-state in the correct frame.
         for i in range(3):
             if abs(pos_error[i]) < self.pos_tol:
                 target_linear_vel[i] = 0.0
-                self.current_linear_vel[i] = 0.0  # also reset rate limiter state
+                # Do NOT reset self.current_linear_vel directly to avoid instantaneous jerk.
+                # Allow the accel limiter to smoothly decelerate it.
+            else:
+                # Deadband compensation applied to target command
+                if 0.0 < abs(target_linear_vel[i]) < self.min_linear_vel:
+                    target_linear_vel[i] = np.sign(target_linear_vel[i]) * self.min_linear_vel
+                    
             if abs(ori_error[i]) < self.ori_tol:
                 target_angular_vel[i] = 0.0
-                self.current_angular_vel[i] = 0.0
         
-        # Per-axis clamping: each axis gets its own velocity budget
-        # Prevents a dominant axis from starving cross-axis corrections
+        # Per-axis clamping
         target_linear_vel = np.clip(target_linear_vel, -self.max_linear_vel, self.max_linear_vel)
         target_angular_vel = np.clip(target_angular_vel, -self.max_angular_vel, self.max_angular_vel)
         
@@ -562,25 +558,31 @@ class ServoPoseInterface(Node):
         
         self.current_linear_vel += delta_v_linear
         self.current_angular_vel += delta_v_angular
+
+        # Final frame correction applied strictly to the output twist commands
+        # so that intermediate logic (deadband, axis zeroing) executes in the correct frame.
+        twist_linear = self.current_linear_vel.copy()
+        twist_angular = self.current_angular_vel.copy()
         
-        # Deadband compensation: if error exists on an axis but velocity is too
-        # small for the robot to actually move, boost to min_linear_vel.
-        # Uses pos_error (pre-negation) to determine direction; the sign flip
-        # for Y/Z is applied via np.sign of current_linear_vel's target.
-        for i in range(3):
-            if abs(pos_error[i]) > self.pos_tol:
-                if 0 < abs(self.current_linear_vel[i]) < self.min_linear_vel:
-                    self.current_linear_vel[i] = np.sign(self.current_linear_vel[i]) * self.min_linear_vel
+        if self.frame_correction_R is not None:
+            twist_linear = self.frame_correction_R @ twist_linear
+            twist_angular = self.frame_correction_R @ twist_angular
+        else:
+            # Fallback to sign flip until TF is available
+            twist_linear[1] = -twist_linear[1]
+            twist_linear[2] = -twist_linear[2]
+            twist_angular[1] = -twist_angular[1]
+            twist_angular[2] = -twist_angular[2]
         
         twist = TwistStamped()
         twist.header.frame_id = self.planning_frame
         twist.header.stamp = self.get_clock().now().to_msg()
-        twist.twist.linear.x = self.current_linear_vel[0]
-        twist.twist.linear.y = self.current_linear_vel[1]
-        twist.twist.linear.z = self.current_linear_vel[2]
-        twist.twist.angular.x = self.current_angular_vel[0]
-        twist.twist.angular.y = self.current_angular_vel[1]
-        twist.twist.angular.z = self.current_angular_vel[2]
+        twist.twist.linear.x = twist_linear[0]
+        twist.twist.linear.y = twist_linear[1]
+        twist.twist.linear.z = twist_linear[2]
+        twist.twist.angular.x = twist_angular[0]
+        twist.twist.angular.y = twist_angular[1]
+        twist.twist.angular.z = twist_angular[2]
         self.twist_pub.publish(twist)
 
         target_q = self.target_pose.pose.orientation
