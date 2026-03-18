@@ -476,19 +476,21 @@ class ServoPoseInterface(Node):
         # CONDITIONAL INTEGRAL: Only accumulate when close to target
         # During fast approach, integral stays zero to prevent overshoot
         # Near target, integral engages but resets on axes that reach tolerance.
-        integral_activation_dist = 0.02  # meters
+        integral_activation_dist = 0.1  # meters
         
         for i in range(3):
+            # Positional Integral
             if abs(pos_error[i]) < self.pos_tol:
                 self.pos_error_integral[i] = 0.0
-            elif pos_dist < integral_activation_dist:
+            elif abs(pos_error[i]) < integral_activation_dist:
                 self.pos_error_integral[i] += pos_error[i] * dt
             else:
                 self.pos_error_integral[i] = 0.0
                 
+            # Orientational Integral    
             if abs(ori_error[i]) < self.ori_tol:
                 self.ori_error_integral[i] = 0.0
-            elif ori_dist < 0.05:
+            elif abs(ori_error[i]) < 0.2:  # rad
                 self.ori_error_integral[i] += ori_error[i] * dt
             else:
                 self.ori_error_integral[i] = 0.0
