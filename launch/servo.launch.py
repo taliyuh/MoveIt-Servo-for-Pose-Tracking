@@ -82,15 +82,15 @@ def generate_launch_description():
             {"derivative_filter_alpha": 0.1}, 
             
             {"kp_x": 4.0},
-            {"ki_x": 1.5},
+            {"ki_x": 0.0},
             {"kd_x": 0.0},
         
             {"kp_y": 4.0},
-            {"ki_y": 1.5},
+            {"ki_y": 0.0},
             {"kd_y": 0.0},
         
             {"kp_z": 4.0},
-            {"ki_z": 1.5},
+            {"ki_z": 0.0},
             {"kd_z": 0.0},
             
             
@@ -99,13 +99,13 @@ def generate_launch_description():
             {"kd_angular": 0.0},
             
             # limits
-            {"min_linear_vel": 0.05}, 
+            {"min_linear_vel": 0.1}, 
             {"max_linear_vel": 0.4}, #standard 0.2?
             {"max_angular_vel": 0.3},
             {"position_tolerance": 0.001},   
             {"orientation_tolerance": 0.01},
             {"max_linear_accel": 1.5},
-            {"max_angular_accel": 1.0},
+            {"max_angular_accel": 0.3},
             {"servo_controller_name": "forward_velocity_controller"},
         ],
         output="screen",
