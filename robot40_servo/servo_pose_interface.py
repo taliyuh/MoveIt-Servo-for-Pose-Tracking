@@ -37,6 +37,7 @@ class ServoPoseInterface(Node):
         self.ki_angular = self.declare_parameter("ki_angular", 0.0).value
         self.kd_angular = self.declare_parameter("kd_angular", 0.0).value
         self.min_linear_vel = self.declare_parameter("min_linear_vel", 0.01).value
+        self.min_angular_vel = self.declare_parameter("min_angular_vel", 0.1).value
         self.max_linear_vel = self.declare_parameter("max_linear_vel", 0.2).value
         self.max_angular_vel = self.declare_parameter("max_angular_vel", 0.3).value
         self.max_linear_accel = self.declare_parameter("max_linear_accel", 0.5).value
@@ -103,6 +104,11 @@ class ServoPoseInterface(Node):
         self.debug_cmd_p_pub = self.create_publisher(Vector3Stamped, "~/debug/cmd_p", 1)
         self.debug_cmd_i_pub = self.create_publisher(Vector3Stamped, "~/debug/cmd_i", 1)
         self.debug_cmd_d_pub = self.create_publisher(Vector3Stamped, "~/debug/cmd_d", 1)
+        
+        self.debug_ori_err_pub = self.create_publisher(Vector3Stamped, "~/debug/ori_error", 1)
+        self.debug_ori_cmd_p_pub = self.create_publisher(Vector3Stamped, "~/debug/ori_cmd_p", 1)
+        self.debug_ori_cmd_i_pub = self.create_publisher(Vector3Stamped, "~/debug/ori_cmd_i", 1)
+        self.debug_ori_cmd_d_pub = self.create_publisher(Vector3Stamped, "~/debug/ori_cmd_d", 1)
         
         # get target pose
         self.target_pose_sub = self.create_subscription(
@@ -523,6 +529,16 @@ class ServoPoseInterface(Node):
         self._publish_debug_vector(self.debug_cmd_i_pub, i_term_lin)
         self._publish_debug_vector(self.debug_cmd_d_pub, d_term_lin)
 
+        p_term_ang = self.kp_angular * ori_error
+        i_term_ang = self.ki_angular * self.ori_error_integral
+        d_term_ang = self.kd_angular * ori_error_derivative
+
+        # Publish Orientation Debug Data
+        self._publish_debug_vector(self.debug_ori_err_pub, ori_error)
+        self._publish_debug_vector(self.debug_ori_cmd_p_pub, p_term_ang)
+        self._publish_debug_vector(self.debug_ori_cmd_i_pub, i_term_ang)
+        self._publish_debug_vector(self.debug_ori_cmd_d_pub, d_term_ang)
+
         target_angular_vel = (
             self.kp_angular * ori_error + 
             self.ki_angular * self.ori_error_integral +
@@ -543,6 +559,9 @@ class ServoPoseInterface(Node):
                     
             if abs(ori_error[i]) < self.ori_tol:
                 target_angular_vel[i] = 0.0
+            else:
+                if 0.0 < abs(target_angular_vel[i]) < self.min_angular_vel:
+                    target_angular_vel[i] = np.sign(target_angular_vel[i]) * self.min_angular_vel
         
         # Per-axis clamping
         target_linear_vel = np.clip(target_linear_vel, -self.max_linear_vel, self.max_linear_vel)

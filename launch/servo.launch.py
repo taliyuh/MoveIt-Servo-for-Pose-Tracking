@@ -94,16 +94,17 @@ def generate_launch_description():
             {"kd_z": 0.0},
             
             
-            {"kp_angular": 2.0},
+            {"kp_angular": 3.0},
             {"ki_angular": 0.0}, 
             {"kd_angular": 0.0},
             
             # limits
             {"min_linear_vel": 0.1}, 
+            {"min_angular_vel": 0.1},
             {"max_linear_vel": 0.4}, #standard 0.2?
-            {"max_angular_vel": 0.3},
+            {"max_angular_vel": 0.4},
             {"position_tolerance": 0.001},   
-            {"orientation_tolerance": 0.01},
+            {"orientation_tolerance": 0.005},
             {"max_linear_accel": 1.5},
             {"max_angular_accel": 0.3},
             {"servo_controller_name": "forward_velocity_controller"},
