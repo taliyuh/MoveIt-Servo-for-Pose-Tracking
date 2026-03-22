@@ -10,7 +10,7 @@ servo_pose_tracking:
       move_group_name: right_arm
       
       ## Command Input
-      command_in_type: "unitless"
+      command_in_type: "speed_units"
       scale:
         linear: 1.0
         rotational: 1.0
@@ -27,7 +27,7 @@ servo_pose_tracking:
 
       ## Frame names
       planning_frame: base_link
-      ee_frame_name: base_link
+      ee_frame_name: right_arm_tool0
       robot_link_command_frame: base_link
 
       ## Topic names

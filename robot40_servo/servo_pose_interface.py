@@ -486,17 +486,15 @@ class ServoPoseInterface(Node):
         
         for i in range(3):
             # Positional Integral
-            if abs(pos_error[i]) < self.pos_tol:
-                self.pos_error_integral[i] = 0.0
-            elif abs(pos_error[i]) < integral_activation_dist:
+            if abs(pos_error[i]) < integral_activation_dist:
+                # Add to integral (do not reset at 0! Integral holds steady state)
                 self.pos_error_integral[i] += pos_error[i] * dt
             else:
+                # Reset if far away to prevent windup during cruise
                 self.pos_error_integral[i] = 0.0
                 
             # Orientational Integral    
-            if abs(ori_error[i]) < self.ori_tol:
-                self.ori_error_integral[i] = 0.0
-            elif abs(ori_error[i]) < 0.2:  # rad
+            if abs(ori_error[i]) < 0.2:  # rad
                 self.ori_error_integral[i] += ori_error[i] * dt
             else:
                 self.ori_error_integral[i] = 0.0
@@ -545,27 +543,33 @@ class ServoPoseInterface(Node):
             self.kd_angular * ori_error_derivative
         )
 
-        # Base-link processing (Deadband & Zeroing)
-        # Prevents multi-axis twist conflicts and handles zero-state in the correct frame.
-        for i in range(3):
-            if abs(pos_error[i]) < self.pos_tol:
-                target_linear_vel[i] = 0.0
-                # Do NOT reset self.current_linear_vel directly to avoid instantaneous jerk.
-                # Allow the accel limiter to smoothly decelerate it.
-            else:
-                # Deadband compensation applied to target command
-                if 0.0 < abs(target_linear_vel[i]) < self.min_linear_vel:
-                    target_linear_vel[i] = np.sign(target_linear_vel[i]) * self.min_linear_vel
-                    
-            if abs(ori_error[i]) < self.ori_tol:
-                target_angular_vel[i] = 0.0
-            else:
-                if 0.0 < abs(target_angular_vel[i]) < self.min_angular_vel:
-                    target_angular_vel[i] = np.sign(target_angular_vel[i]) * self.min_angular_vel
+        # Radial Deadband & Zeroing
+        # Prevents limit cycles by avoiding per-axis bang-bang boosting
+        pos_dist_current = np.linalg.norm(pos_error)
+        ori_dist_current = np.linalg.norm(ori_error)
+
+        if pos_dist_current < self.pos_tol:
+            target_linear_vel = np.zeros(3)
+        else:
+            lin_mag = np.linalg.norm(target_linear_vel)
+            if 0.0 < lin_mag < self.min_linear_vel:
+                target_linear_vel = target_linear_vel * (self.min_linear_vel / lin_mag)
+
+        if ori_dist_current < self.ori_tol:
+            target_angular_vel = np.zeros(3)
+        else:
+            ang_mag = np.linalg.norm(target_angular_vel)
+            if 0.0 < ang_mag < self.min_angular_vel:
+                target_angular_vel = target_angular_vel * (self.min_angular_vel / ang_mag)
         
-        # Per-axis clamping
-        target_linear_vel = np.clip(target_linear_vel, -self.max_linear_vel, self.max_linear_vel)
-        target_angular_vel = np.clip(target_angular_vel, -self.max_angular_vel, self.max_angular_vel)
+        # Radial maximum clamping (preserves perfect 3D vector direction)
+        lin_mag_clamp = np.linalg.norm(target_linear_vel)
+        if lin_mag_clamp > self.max_linear_vel:
+            target_linear_vel = target_linear_vel * (self.max_linear_vel / lin_mag_clamp)
+            
+        ang_mag_clamp = np.linalg.norm(target_angular_vel)
+        if ang_mag_clamp > self.max_angular_vel:
+            target_angular_vel = target_angular_vel * (self.max_angular_vel / ang_mag_clamp)
         
         max_dv_linear = self.max_linear_accel * dt
         max_dv_angular = self.max_angular_accel * dt
@@ -584,7 +588,7 @@ class ServoPoseInterface(Node):
         # so that intermediate logic (deadband, axis zeroing) executes in the correct frame.
         twist_linear = self.current_linear_vel.copy()
         twist_angular = self.current_angular_vel.copy()
-        
+            
         if self.frame_correction_R is not None:
             twist_linear = self.frame_correction_R @ twist_linear
             twist_angular = self.frame_correction_R @ twist_angular

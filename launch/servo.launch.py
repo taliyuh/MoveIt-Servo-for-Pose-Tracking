@@ -76,33 +76,33 @@ def generate_launch_description():
         executable="servo_pose_node",
         name="servo_pose_interface",
         parameters=[
-            {"control_rate": 100.0},
+            {"control_rate": 30.0},
             {"auto_start": False},
             
             {"derivative_filter_alpha": 0.1}, 
             
-            {"kp_x": 4.0},
+            {"kp_x": 5.0},
             {"ki_x": 0.0},
             {"kd_x": 0.0},
         
-            {"kp_y": 4.0},
+            {"kp_y": 5.0},
             {"ki_y": 0.0},
             {"kd_y": 0.0},
         
-            {"kp_z": 4.0},
+            {"kp_z": 5.0},
             {"ki_z": 0.0},
             {"kd_z": 0.0},
             
             
-            {"kp_angular": 3.0},
+            {"kp_angular": 2.0},
             {"ki_angular": 0.0}, 
             {"kd_angular": 0.0},
             
             # limits
-            {"min_linear_vel": 0.1}, 
-            {"min_angular_vel": 0.1},
-            {"max_linear_vel": 0.4}, #standard 0.2?
-            {"max_angular_vel": 0.4},
+            {"min_linear_vel": 0.001}, 
+            {"min_angular_vel": 0.01},
+            {"max_linear_vel": 0.4},
+            {"max_angular_vel": 1.0},
             {"position_tolerance": 0.001},   
             {"orientation_tolerance": 0.005},
             {"max_linear_accel": 1.5},
