@@ -12,7 +12,7 @@ import numpy as np
 from std_msgs.msg import Int8
 from scipy.spatial.transform import Rotation as R
 
-from .utils import compute_pose_error, clamp_velocity, pose_distance
+from .utils import compute_pose_error, pose_distance
 
 
 class ServoPoseInterface(Node):
@@ -388,15 +388,6 @@ class ServoPoseInterface(Node):
             self.get_logger().warn(f"TF Lookup failed: {e}", throttle_duration_sec=1.0)
             return None
 
-    def is_at_target(self) -> bool:
-        if self.target_pose is None:
-            return False
-        current_pose = self.get_current_pose()
-        if current_pose is None:
-            return False
-        pos_dist, ori_dist = pose_distance(current_pose.pose, self.target_pose.pose)
-        return pos_dist < self.pos_tol and ori_dist < self.ori_tol
-
     def _publish_debug_vector(self, publisher, vector):
         msg = Vector3Stamped()
         msg.header.stamp = self.get_clock().now().to_msg()
@@ -510,58 +501,59 @@ class ServoPoseInterface(Node):
         self.prev_ori_error = ori_error.copy()
         self.prev_time = current_time
         
+        # --- PID CALCULATION ---
         kp_pos = np.array([self.kp_x, self.kp_y, self.kp_z])
         ki_pos = np.array([self.ki_x, self.ki_y, self.ki_z])
         kd_pos = np.array([self.kd_x, self.kd_y, self.kd_z])
         
-        # --- SPLIT PID TERMS FOR DEBUGGING ---
         p_term_lin = kp_pos * pos_error
         i_term_lin = ki_pos * self.pos_error_integral
         d_term_lin = kd_pos * pos_error_derivative
         
         target_linear_vel = p_term_lin + i_term_lin + d_term_lin
         
-        # Publish Debug Data
-        self._publish_debug_vector(self.debug_pos_err_pub, pos_error)
-        self._publish_debug_vector(self.debug_cmd_p_pub, p_term_lin)
-        self._publish_debug_vector(self.debug_cmd_i_pub, i_term_lin)
-        self._publish_debug_vector(self.debug_cmd_d_pub, d_term_lin)
-
         p_term_ang = self.kp_angular * ori_error
         i_term_ang = self.ki_angular * self.ori_error_integral
         d_term_ang = self.kd_angular * ori_error_derivative
 
-        # Publish Orientation Debug Data
+        target_angular_vel = p_term_ang + i_term_ang + d_term_ang
+
+        # --- DEBUG PUBLISHING ---
+        self._publish_debug_vector(self.debug_pos_err_pub, pos_error)
+        self._publish_debug_vector(self.debug_cmd_p_pub, p_term_lin)
+        self._publish_debug_vector(self.debug_cmd_i_pub, i_term_lin)
+        self._publish_debug_vector(self.debug_cmd_d_pub, d_term_lin)
+        
         self._publish_debug_vector(self.debug_ori_err_pub, ori_error)
         self._publish_debug_vector(self.debug_ori_cmd_p_pub, p_term_ang)
         self._publish_debug_vector(self.debug_ori_cmd_i_pub, i_term_ang)
         self._publish_debug_vector(self.debug_ori_cmd_d_pub, d_term_ang)
 
-        target_angular_vel = (
-            self.kp_angular * ori_error + 
-            self.ki_angular * self.ori_error_integral +
-            self.kd_angular * ori_error_derivative
-        )
+        # --- VELOCITY CONDITIONING ---
+        # Lead-Lag Gain Scheduling (Soft Coupling)
+        # To prevent the arm from driving position to 0 while orientation is still huge (which forces 
+        # an impossible purely in-place wrist rotation at the target), we throttle translation 
+        # dynamically IF position is very close but orientation error is still large.
+        if pos_dist < 0.2 and ori_dist > 0.3:
+            # Gradually slow down translation to wait for rotation, preventing singularity traps
+            throttle = max(0.05, pos_dist / 0.2)
+            target_linear_vel *= throttle
 
-        # Radial Deadband & Zeroing
-        # Prevents limit cycles by avoiding per-axis bang-bang boosting
-        pos_dist_current = np.linalg.norm(pos_error)
-        ori_dist_current = np.linalg.norm(ori_error)
-
-        if pos_dist_current < self.pos_tol:
+        # Radial Deadband & Minimum Velocity Zeroing
+        if pos_dist < self.pos_tol:
             target_linear_vel = np.zeros(3)
         else:
             lin_mag = np.linalg.norm(target_linear_vel)
             if 0.0 < lin_mag < self.min_linear_vel:
                 target_linear_vel = target_linear_vel * (self.min_linear_vel / lin_mag)
 
-        if ori_dist_current < self.ori_tol:
+        if ori_dist < self.ori_tol:
             target_angular_vel = np.zeros(3)
         else:
             ang_mag = np.linalg.norm(target_angular_vel)
             if 0.0 < ang_mag < self.min_angular_vel:
                 target_angular_vel = target_angular_vel * (self.min_angular_vel / ang_mag)
-        
+
         # Radial maximum clamping (preserves perfect 3D vector direction)
         lin_mag_clamp = np.linalg.norm(target_linear_vel)
         if lin_mag_clamp > self.max_linear_vel:
@@ -628,11 +620,6 @@ class ServoPoseInterface(Node):
         twist.header.stamp = self.get_clock().now().to_msg()
         self.twist_pub.publish(twist)
         self.current_linear_vel = np.zeros(3)
-        self.current_angular_vel = np.zeros(3)
-
-
-
-
 def main(args=None):
     rclpy.init(args=args)
     node = ServoPoseInterface()
