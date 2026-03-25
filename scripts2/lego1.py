@@ -2,6 +2,7 @@
 
 import sys
 import copy
+import time
 import rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
@@ -73,6 +74,8 @@ class ServoMoveToTargetNode(Node):
         self.servo = ServoClient(self)
         self.gripper = GripperClient(self, use_sim=self.use_sim)
 
+        self.servo_pub = self.create_publisher(PoseStamped, '/servo_pose_interface/target_pose', 10)
+
         self.get_logger().info("Servo Movement Node initialized.")
 
     def move_to_pose_movegroup(self, pose):
@@ -132,6 +135,36 @@ class ServoMoveToTargetNode(Node):
         
         self.get_logger().info("Approach pose reached via MoveGroup.")
 
+    def publish_and_wait(self, pose, tolerance=0.008, wait_time=10.0):
+        ps = PoseStamped()
+        ps.header.frame_id = self.planning_frame
+        ps.header.stamp = self.get_clock().now().to_msg()
+        ps.pose = pose
+        
+        self.get_logger().info(f"Pos: [{pose.position.x}, {pose.position.y}, {pose.position.z}]")
+        self.get_logger().info(f"Ori: [{pose.orientation.x}, {pose.orientation.y}, {pose.orientation.z}, {pose.orientation.w}]")
+        
+        self.servo_pub.publish(ps)
+        self.get_logger().info("Command sent!")
+        
+        start_wait = time.time()
+        while time.time() - start_wait < wait_time:
+            try:
+                t = self.servo.tf_buffer.lookup_transform(
+                    self.planning_frame, self.ee_link, rclpy.time.Time()
+                )
+                dx = pose.position.x - t.transform.translation.x
+                dy = pose.position.y - t.transform.translation.y
+                dz = pose.position.z - t.transform.translation.z
+                distance = (dx**2 + dy**2 + dz**2)**0.5
+                if distance < tolerance:
+                    self.get_logger().info(f"Target reached! (Error: {distance:.4f}m)")
+                    time.sleep(0.5)
+                    break
+            except Exception:
+                pass
+            rclpy.spin_once(self, timeout_sec=0.1)
+
     def run_sequence(self):
         try:
             self.get_logger().info("--- STARTING SEQUENCE ---")
@@ -143,27 +176,32 @@ class ServoMoveToTargetNode(Node):
             self.get_logger().info("Enabling Servo Control...")
             self.servo.set_state(True)
             
+            self.get_logger().info("Waiting 2 seconds for ROS networking to connect...")
+            start_wait = time.time()
+            while time.time() - start_wait < 2.0:
+                rclpy.spin_once(self, timeout_sec=0.1)
+            
             # 3. Open Gripper & Lower to Grab
             self.gripper.control_gripper(self.gripper_open)
-            self.servo.move_to_pose(self.pose_grab, tolerance=self.arrival_tolerance, timeout=self.timeout)
+            self.publish_and_wait(self.pose_grab, tolerance=self.arrival_tolerance, wait_time=self.timeout)
 
             # 4. Close & Retract
             self.gripper.control_gripper(self.gripper_close)
             approach_grab = copy.deepcopy(self.pose_grab)
             approach_grab.position.z += 0.06
-            self.servo.move_to_pose(approach_grab, tolerance=self.arrival_tolerance, timeout=self.timeout)
+            self.publish_and_wait(approach_grab, tolerance=self.arrival_tolerance, wait_time=self.timeout)
 
             # 5. Approach Place
             approach_place = copy.deepcopy(self.pose_place)
             approach_place.position.z += 0.06
-            self.servo.move_to_pose(approach_place, tolerance=self.arrival_tolerance, timeout=self.timeout)
+            self.publish_and_wait(approach_place, tolerance=self.arrival_tolerance, wait_time=self.timeout)
 
             # 6. Place & Release
-            self.servo.move_to_pose(self.pose_place, tolerance=self.arrival_tolerance, timeout=self.timeout)
+            self.publish_and_wait(self.pose_place, tolerance=self.arrival_tolerance, wait_time=self.timeout)
             self.gripper.control_gripper(self.gripper_open)
 
             # 7. Final Retract
-            self.servo.move_to_pose(approach_place, tolerance=self.arrival_tolerance, timeout=self.timeout)
+            self.publish_and_wait(approach_place, tolerance=self.arrival_tolerance, wait_time=self.timeout)
             
             self.get_logger().info("--- SEQUENCE COMPLETE ---")
             

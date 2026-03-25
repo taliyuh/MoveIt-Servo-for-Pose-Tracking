@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# tbd: refactoring because it is too long
 
 import rclpy
 from rclpy.node import Node
@@ -20,7 +21,7 @@ class ServoPoseInterface(Node):
     def __init__(self):
         super().__init__("servo_pose_interface")
         
-        # all the parameters
+        # 999+ parameters
         self.ee_frame = self.declare_parameter("ee_frame", "right_arm_tool0").value
         self.planning_frame = self.declare_parameter("planning_frame", "base_link").value
         self.control_rate = self.declare_parameter("control_rate", 100.0).value
@@ -47,8 +48,6 @@ class ServoPoseInterface(Node):
         self.integral_windup_limit = self.declare_parameter("integral_windup_limit", 0.5).value
         self.auto_start = self.declare_parameter("auto_start", False).value
         self.servo_controller_name = self.declare_parameter("servo_controller_name", "forward_velocity_controller").value
-        
-        # New parameter for derivative low-pass filtering
         self.derivative_filter_alpha = self.declare_parameter("derivative_filter_alpha", 0.1).value
 
         # servo state
@@ -58,7 +57,11 @@ class ServoPoseInterface(Node):
         self.was_at_target = False
         self.is_idle = True
         self.paused = False
-        self.halted = False  # emergency halt flag — set by critical servo status
+        self.halted = False
+        
+        # for detecting singularities
+        self.stuck_counter = 0
+        self.detour_active_frames = 0
         
         # pid state
         self.prev_pos_error = None
@@ -86,11 +89,9 @@ class ServoPoseInterface(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         
-        # Frame correction: rotation from base_link to right_arm_base_link.
-        # Replaces the old sign-flip approximation (Rx(180°)) with the
-        # actual rotation (Rx(135°)), eliminating Y↔Z cross-coupling.
+        # frame correction: rotation from base_link to right_arm_base_link.
         self.frame_correction_R = None
-        self._frame_correction_timer = self.create_timer(1.0, self._cache_frame_correction)
+        self._frame_correction_timer = self.create_timer(1.0, self._frame_straightening)
         
         # publishers
         self.twist_pub = self.create_publisher(
@@ -99,7 +100,7 @@ class ServoPoseInterface(Node):
             1
         )
         
-        # Debug Publishers
+        # debugging tools
         self.debug_pos_err_pub = self.create_publisher(Vector3Stamped, "~/debug/pos_error", 1)
         self.debug_cmd_p_pub = self.create_publisher(Vector3Stamped, "~/debug/cmd_p", 1)
         self.debug_cmd_i_pub = self.create_publisher(Vector3Stamped, "~/debug/cmd_i", 1)
@@ -122,7 +123,7 @@ class ServoPoseInterface(Node):
         self.servo_control_service = self.create_service(
             SetBool,
             "~/enable",
-            self.handle_servo_control
+            self.servo_control
         )
         
         # servo diagnostics
@@ -156,13 +157,10 @@ class ServoPoseInterface(Node):
             self.get_logger().info("Starting servo group...")
             self.start_timer = self.create_timer(2.0, self.auto_start_servo)
 
-    def _cache_frame_correction(self):
-        """Cache the rotation matrix from base_link to right_arm_base_link.
-        
-        This replaces the old Rx(180°) sign-flip approximation with the
-        actual Rx(135°) rotation, eliminating Y↔Z cross-axis coupling.
-        The mount joint is fixed, so this only needs to run once.
-        """
+    def _frame_straightening(self):
+            # the arm is mounted at 135 degree angle
+            # it needs to be compensated for pid loop
+            # works without it, but large overshoots occcur
         try:
             t = self.tf_buffer.lookup_transform(
                 "right_arm_base_link", "base_link",
@@ -171,12 +169,6 @@ class ServoPoseInterface(Node):
             q = t.transform.rotation
             self.frame_correction_R = R.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
             self._frame_correction_timer.cancel()
-            self.get_logger().info(
-                f"Frame correction matrix cached (base_link → right_arm_base_link):\n"
-                f"  {self.frame_correction_R[0]}\n"
-                f"  {self.frame_correction_R[1]}\n"
-                f"  {self.frame_correction_R[2]}"
-            )
         except Exception as e:
             self.get_logger().warn(
                 f"Waiting for TF to cache frame correction: {e}",
@@ -185,6 +177,7 @@ class ServoPoseInterface(Node):
 
     def _servo_status_cb(self, msg):
         self.current_servo_status = msg.data
+        # source: documentation
         status_names = {
             -1: "INVALID",
             0: "NO_WARNING",
@@ -220,18 +213,21 @@ class ServoPoseInterface(Node):
         else:
             self.get_logger().error("Auto-start failed")
 
-    def handle_servo_control(self, request, response):
+    def servo_control(self, request, response):
+        # if user sends true start servo
         if request.data:
             success = self.start_servo()
             response.success = success
             response.message = "Servo started" if success else "Failed to start servo"
+        # if user sends false stop servo
         else:
-            success = self.stop_servo()
-            response.success = success
-            response.message = "Servo stopped" if success else "Failed to stop servo"
+            future = self.stop_servo()
+            response.success = future is not None
+            response.message = "Servo stop requested"
         return response
 
     def handle_pause(self, request, response):
+        # pause not useful rn
         self.paused = request.data
         state_msg = "PAUSED" if self.paused else "RESUMED"
         self.get_logger().info(f"Servo {state_msg}")
@@ -243,40 +239,48 @@ class ServoPoseInterface(Node):
         response.message = state_msg.capitalize()
         return response
 
+    # starting servo pipeline:
     def start_servo(self) -> bool:
+        # check if servo is online
         if not self.switch_client.wait_for_service(timeout_sec=5.0):
             self.get_logger().error("Controller switch service not available")
             return False
         if not self.servo_client.wait_for_service(timeout_sec=5.0):
             self.get_logger().error("Servo start service not available")
             return False
-            
+        
+        # switch the controllers
         self.get_logger().info(f"Switching to {self.servo_controller_name}...")
         req = SwitchController.Request()
         req.deactivate_controllers = ["scaled_joint_trajectory_controller"]
         req.activate_controllers = [self.servo_controller_name]
         req.strictness = 1
+
+        # send the request further
         future = self.switch_client.call_async(req)
         future.add_done_callback(self._on_switch_done)
         return True
 
     def _on_switch_done(self, future):
+        # check if controllers were switched
         try:
-            res = future.result()
-            if not res.ok:
+            resultat = future.result()
+            if not resultat.ok:
                 self.get_logger().error("Failed to switch controllers")
                 return
             self.get_logger().info("Controllers switched. Starting Servo...")
-            self._send_servo_start_req()
+            self._send_servo_start_reqest()
         except Exception as e:
             self.get_logger().error(f"Switch service call failed: {e}")
 
-    def _send_servo_start_req(self):
+    def _send_servo_start_reqest(self):
+        # demand that servo starts
         req = Trigger.Request()
         future = self.servo_client.call_async(req)
         future.add_done_callback(self._on_servo_start_done)
 
     def _on_servo_start_done(self, future):
+        # when servo starts, check if hardware started, create control timer
         try:
             res = future.result()
             if not res.success:
@@ -290,7 +294,8 @@ class ServoPoseInterface(Node):
         except Exception as e:
             self.get_logger().error(f"Servo start service call failed: {e}")
 
-    def stop_servo(self) -> bool:
+    def stop_servo(self):
+        # stop the control timer, zero the velocities, switch back controllers
         if self.control_timer is not None:
             self.control_timer.cancel()
             self.control_timer = None
@@ -306,9 +311,10 @@ class ServoPoseInterface(Node):
         req.strictness = 1
         future = self.switch_client.call_async(req)
         future.add_done_callback(self._on_stop_done)
-        return True
+        return future
 
     def _on_stop_done(self, future):
+        # check if stop was successfull
         try:
             res = future.result()
             if res.ok:
@@ -320,7 +326,7 @@ class ServoPoseInterface(Node):
              self.get_logger().error(f"Stop service failed: {e}")
 
     def _transform_pose_to_planning_frame(self, pose: PoseStamped) -> PoseStamped:
-        """Transform a pose into the planning_frame using TF2."""
+        # transform the incoming pose into planning frame
         if pose.header.frame_id == self.planning_frame:
             return pose
         try:
@@ -333,12 +339,12 @@ class ServoPoseInterface(Node):
         if not self.servo_active:
             self.get_logger().warn("Servo not active yet, but saving target pose.", throttle_duration_sec=2.0)
         
-        # Transform pose into planning_frame (right_arm_base_link)
         transformed = self._transform_pose_to_planning_frame(pose)
         if transformed is None:
             self.get_logger().error("Could not transform target pose, ignoring.")
             return
-            
+        
+        # checks if a pose is brand new
         is_new_macro_target = True
         if self.target_pose is not None:
             pos_dist, ori_dist = pose_distance(self.target_pose.pose, transformed.pose)
@@ -349,6 +355,7 @@ class ServoPoseInterface(Node):
         self.was_at_target = False
         self.is_idle = False
         
+        # if pose is new, restart pid 
         if is_new_macro_target:
             self.prev_pos_error = None
             self.prev_ori_error = None
@@ -359,9 +366,6 @@ class ServoPoseInterface(Node):
             self.filtered_ori_error_derivative = np.zeros(3)
             self.prev_total_error = None
             self.error_increasing_count = 0
-            if self.halted:
-                self.get_logger().warn("Halt flag cleared by new macro target. Resuming servo control.")
-                self.halted = False
             
             self.get_logger().info(
                 f"\n\n{'='*50}\n"
@@ -372,6 +376,7 @@ class ServoPoseInterface(Node):
             )
 
     def get_current_pose(self) -> PoseStamped:
+        # what the name says
         try:
             transform = self.tf_buffer.lookup_transform(
                 self.planning_frame, self.ee_frame, rclpy.time.Time(), timeout=Duration(seconds=0.01)
@@ -413,10 +418,12 @@ class ServoPoseInterface(Node):
             
         self.is_idle = False
         
+        # calculate and normalise the error
         pos_error, ori_error = compute_pose_error(current_pose.pose, self.target_pose.pose)
         pos_dist = np.linalg.norm(pos_error)
         ori_dist = np.linalg.norm(ori_error)
         
+        # check if within tolerance
         if pos_dist < self.pos_tol and ori_dist < self.ori_tol:
             if not self.was_at_target:
                 self.get_logger().info("Target pose reached!")
@@ -445,6 +452,7 @@ class ServoPoseInterface(Node):
             else:
                 self.error_increasing_count = 0
         
+        # low-pass filter for smoothing
         self.prev_total_error = current_total_error
         
         current_time = self.get_clock().now()
@@ -455,6 +463,7 @@ class ServoPoseInterface(Node):
             if dt <= 0:
                 dt = 1.0 / self.control_rate
         
+        # calculate dt, error derivative, run the number through ema
         if self.prev_pos_error is not None and self.prev_ori_error is not None:
             raw_pos_derivative = (pos_error - self.prev_pos_error) / dt
             raw_ori_derivative = (ori_error - self.prev_ori_error) / dt
@@ -469,27 +478,8 @@ class ServoPoseInterface(Node):
             
         pos_error_derivative = self.filtered_pos_error_derivative
         ori_error_derivative = self.filtered_ori_error_derivative
-
-        # CONDITIONAL INTEGRAL: Only accumulate when close to target
-        # During fast approach, integral stays zero to prevent overshoot
-        # Near target, integral engages but resets on axes that reach tolerance.
-        integral_activation_dist = 0.1  # meters
         
-        for i in range(3):
-            # Positional Integral
-            if abs(pos_error[i]) < integral_activation_dist:
-                # Add to integral (do not reset at 0! Integral holds steady state)
-                self.pos_error_integral[i] += pos_error[i] * dt
-            else:
-                # Reset if far away to prevent windup during cruise
-                self.pos_error_integral[i] = 0.0
-                
-            # Orientational Integral    
-            if abs(ori_error[i]) < 0.2:  # rad
-                self.ori_error_integral[i] += ori_error[i] * dt
-            else:
-                self.ori_error_integral[i] = 0.0
-        
+        # limit integral if you were to use it, i dont
         self.pos_error_integral = np.clip(
             self.pos_error_integral, -self.integral_windup_limit, self.integral_windup_limit
         )
@@ -501,7 +491,7 @@ class ServoPoseInterface(Node):
         self.prev_ori_error = ori_error.copy()
         self.prev_time = current_time
         
-        # --- PID CALCULATION ---
+        # calculate pid 
         kp_pos = np.array([self.kp_x, self.kp_y, self.kp_z])
         ki_pos = np.array([self.ki_x, self.ki_y, self.ki_z])
         kd_pos = np.array([self.kd_x, self.kd_y, self.kd_z])
@@ -518,7 +508,7 @@ class ServoPoseInterface(Node):
 
         target_angular_vel = p_term_ang + i_term_ang + d_term_ang
 
-        # --- DEBUG PUBLISHING ---
+        # publish debugging info
         self._publish_debug_vector(self.debug_pos_err_pub, pos_error)
         self._publish_debug_vector(self.debug_cmd_p_pub, p_term_lin)
         self._publish_debug_vector(self.debug_cmd_i_pub, i_term_lin)
@@ -529,39 +519,87 @@ class ServoPoseInterface(Node):
         self._publish_debug_vector(self.debug_ori_cmd_i_pub, i_term_ang)
         self._publish_debug_vector(self.debug_ori_cmd_d_pub, d_term_ang)
 
-        # --- VELOCITY CONDITIONING ---
-        # Lead-Lag Gain Scheduling (Soft Coupling)
-        # To prevent the arm from driving position to 0 while orientation is still huge (which forces 
-        # an impossible purely in-place wrist rotation at the target), we throttle translation 
-        # dynamically IF position is very close but orientation error is still large.
-        if pos_dist < 0.2 and ori_dist > 0.3:
-            # Gradually slow down translation to wait for rotation, preventing singularity traps
-            throttle = max(0.05, pos_dist / 0.2)
-            target_linear_vel *= throttle
-
-        # Radial Deadband & Minimum Velocity Zeroing
+        # stop moving when within tolerance
         if pos_dist < self.pos_tol:
             target_linear_vel = np.zeros(3)
+            current_linear_speed = 0.0
         else:
-            lin_mag = np.linalg.norm(target_linear_vel)
-            if 0.0 < lin_mag < self.min_linear_vel:
-                target_linear_vel = target_linear_vel * (self.min_linear_vel / lin_mag)
+            # bump velocity to minimal
+            current_linear_speed = np.linalg.norm(target_linear_vel)
+            if 0.0 < current_linear_speed < self.min_linear_vel:
+                target_linear_vel = target_linear_vel * (self.min_linear_vel / current_linear_speed)
+                current_linear_speed = self.min_linear_vel
 
         if ori_dist < self.ori_tol:
             target_angular_vel = np.zeros(3)
+            current_rotation_speed = 0.0
         else:
-            ang_mag = np.linalg.norm(target_angular_vel)
-            if 0.0 < ang_mag < self.min_angular_vel:
-                target_angular_vel = target_angular_vel * (self.min_angular_vel / ang_mag)
+            current_rotation_speed = np.linalg.norm(target_angular_vel)
+            if 0.0 < current_rotation_speed < self.min_angular_vel:
+                target_angular_vel = target_angular_vel * (self.min_angular_vel / current_rotation_speed)
+                current_rotation_speed = self.min_angular_vel
 
-        # Radial maximum clamping (preserves perfect 3D vector direction)
-        lin_mag_clamp = np.linalg.norm(target_linear_vel)
-        if lin_mag_clamp > self.max_linear_vel:
-            target_linear_vel = target_linear_vel * (self.max_linear_vel / lin_mag_clamp)
+        # ok so normally when position error was small and rotation was big the arm acted very weird
+        # this intends to make both movement finish at approx. the same time
+        if pos_dist > self.pos_tol and ori_dist > self.ori_tol:
+            time_to_target_position = pos_dist / (current_linear_speed + 1e-6)
+            time_to_target_rotation = ori_dist / (current_rotation_speed + 1e-6)
+            if time_to_target_position < time_to_target_rotation:
+                target_linear_vel *= (time_to_target_position / time_to_target_rotation)
+                current_linear_speed = np.linalg.norm(target_linear_vel)
+            else:
+                target_angular_vel *= (time_to_target_rotation / time_to_target_position)
+                current_rotation_speed = np.linalg.norm(target_angular_vel)
+
+        lin_scale = self.max_linear_vel / current_linear_speed if current_linear_speed > self.max_linear_vel else 1.0
+        ang_scale = self.max_angular_vel / current_rotation_speed if current_rotation_speed > self.max_angular_vel else 1.0
+        global_scale = min(lin_scale, ang_scale)
+        
+        target_linear_vel *= global_scale
+        target_angular_vel *= global_scale
+        
+        # detecting singularities or ik failure
+        actual_lin_vel = np.linalg.norm(self.filtered_pos_error_derivative)
+        act_ang_vel = np.linalg.norm(self.filtered_ori_error_derivative)
+        cmd_current_linear_speed = np.linalg.norm(self.current_linear_vel)
+        cmd_current_rotation_speed = np.linalg.norm(self.current_angular_vel)
+        
+        # if commanded and actual velocities are different, stop
+        is_stuck = False
+        if cmd_current_rotation_speed > 0.15 and act_ang_vel < 0.02:
+            is_stuck = True
+        if cmd_current_linear_speed > 0.05 and actual_lin_vel < 0.01:
+            is_stuck = True
             
-        ang_mag_clamp = np.linalg.norm(target_angular_vel)
-        if ang_mag_clamp > self.max_angular_vel:
-            target_angular_vel = target_angular_vel * (self.max_angular_vel / ang_mag_clamp)
+        if is_stuck and not self.is_idle:
+            self.stuck_counter += 1
+        else:
+            self.stuck_counter = 0
+            
+        # if stuck too long or singularity message
+        if self.stuck_counter > int(0.15 * self.control_rate) or self.current_servo_status == 1:
+            if self.stuck_counter > 0:
+                self.get_logger().warn("IK FAILURE DETECTED (Robot stuck). Triggering detour & resetting internal state.", throttle_duration_sec=1.0)
+                # reset accumulators to prevent violent jerk in case ik eventually solves
+                self.pos_error_integral = np.zeros(3)
+                self.ori_error_integral = np.zeros(3)
+                self.current_linear_vel = np.zeros(3)
+                self.current_angular_vel = np.zeros(3)
+                self.stuck_counter = 0
+                
+            self.detour_active_frames = int(0.15 * self.control_rate)
+
+        # TBD not fully functional
+        # goal: when close to singularity, change trajectory slightly   
+        if self.detour_active_frames > 0:
+            self.detour_active_frames -= 1
+            rotation_axis = ori_error / (ori_dist + 1e-6)
+            detour_dir = np.cross(rotation_axis, np.array([0.0, 0.0, 1.0]))
+            if np.linalg.norm(detour_dir) < 1e-3:
+                detour_dir = np.cross(rotation_axis, np.array([0.0, 1.0, 0.0]))
+            detour_dir = detour_dir / np.linalg.norm(detour_dir)
+            target_linear_vel = detour_dir * 0.10
+            target_angular_vel = np.zeros(3)
         
         max_dv_linear = self.max_linear_accel * dt
         max_dv_angular = self.max_angular_accel * dt
@@ -569,15 +607,14 @@ class ServoPoseInterface(Node):
         delta_v_linear = target_linear_vel - self.current_linear_vel
         delta_v_angular = target_angular_vel - self.current_angular_vel
         
-        # Per-axis acceleration limiting
+        # limit the max velocities
         delta_v_linear = np.clip(delta_v_linear, -max_dv_linear, max_dv_linear)
         delta_v_angular = np.clip(delta_v_angular, -max_dv_angular, max_dv_angular)
         
         self.current_linear_vel += delta_v_linear
         self.current_angular_vel += delta_v_angular
 
-        # Final frame correction applied strictly to the output twist commands
-        # so that intermediate logic (deadband, axis zeroing) executes in the correct frame.
+        # take into the account 135 degree rotation mentioned earlier
         twist_linear = self.current_linear_vel.copy()
         twist_angular = self.current_angular_vel.copy()
             
@@ -585,12 +622,9 @@ class ServoPoseInterface(Node):
             twist_linear = self.frame_correction_R @ twist_linear
             twist_angular = self.frame_correction_R @ twist_angular
         else:
-            # Fallback to sign flip until TF is available
-            twist_linear[1] = -twist_linear[1]
-            twist_linear[2] = -twist_linear[2]
-            twist_angular[1] = -twist_angular[1]
-            twist_angular[2] = -twist_angular[2]
+            return
         
+        # package the message
         twist = TwistStamped()
         twist.header.frame_id = self.planning_frame
         twist.header.stamp = self.get_clock().now().to_msg()
@@ -602,6 +636,8 @@ class ServoPoseInterface(Node):
         twist.twist.angular.z = twist_angular[2]
         self.twist_pub.publish(twist)
 
+        # logging
+        # update feely or delete completely
         target_q = self.target_pose.pose.orientation
         self.get_logger().info(
             f"LinVel: [{self.current_linear_vel[0]:.3f}, {self.current_linear_vel[1]:.3f}, {self.current_linear_vel[2]:.3f}] | "
@@ -614,6 +650,7 @@ class ServoPoseInterface(Node):
             throttle_duration_sec=0.5
         )
 
+    # send zero velociries
     def _send_zero_twist(self):
         twist = TwistStamped()
         twist.header.frame_id = self.planning_frame
@@ -626,10 +663,13 @@ def main(args=None):
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
-        pass
+        node.get_logger().info("KeyboardInterrupt received, cleaning up...")
     finally:
         if node.servo_active:
-            node.stop_servo()
+            node.get_logger().info("Waiting for controllers to switch to safe mode...")
+            future = node.stop_servo()
+            if future is not None:
+                rclpy.spin_until_future_complete(node, future, timeout_sec=2.0)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

@@ -101,8 +101,8 @@ def generate_launch_description():
             # limits
             {"min_linear_vel": 0.0}, 
             {"min_angular_vel": 0.05},
-            {"max_linear_vel": 0.4},
-            {"max_angular_vel": 1.0},
+            {"max_linear_vel": 0.4}, # tested up to 0.4
+            {"max_angular_vel": 1.0}, # tested up to 1.0
             {"position_tolerance": 0.001},   
             {"orientation_tolerance": 0.005},
             {"max_linear_accel": 1.5},
