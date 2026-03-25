@@ -28,7 +28,6 @@ class ServoPlotter(Node):
         self.cmd_i = {ax: collections.deque() for ax in ['x', 'y', 'z']}
         self.cmd_d = {ax: collections.deque() for ax in ['x', 'y', 'z']}
         
-        # Start time is None until first message arrives
         self.start_time = None
         self.last_print_time = time.time()
         
@@ -52,7 +51,6 @@ class ServoPlotter(Node):
 
     def err_cb(self, msg):
         with self.lock:
-            # Pinned Start Logic
             if self.start_time is None:
                 self.start_time = time.time()
             
@@ -78,7 +76,6 @@ def main(args=None):
     rclpy.init(args=args)
     ros_node = ServoPlotter()
     
-    # Use a flag to stop the thread
     stop_event = threading.Event()
 
     def ros_spin():
@@ -91,7 +88,6 @@ def main(args=None):
     fig, axs = plt.subplots(2, 2, figsize=(14, 10))
     fig.canvas.manager.set_window_title('UR5 Servo PID Debugger')
     
-    # Signal handler for clean CTRL+C
     def signal_handler(sig, frame):
         print("\nShutting down...")
         stop_event.set()
@@ -115,7 +111,6 @@ def main(args=None):
 
         for ax in axs.flat: ax.clear()
 
-        # Plot 1: Errors
         ax_err = axs[0, 0]
         ax_err.set_title("Position Error (m)")
         ml = min(len(t), len(errs['x']), len(errs['y']), len(errs['z']))
@@ -125,7 +120,6 @@ def main(args=None):
         ax_err.axhline(0, color='black', linestyle='--')
         ax_err.legend(loc='upper right'); ax_err.grid(True)
 
-        # Plot PID Commands
         def plot_pid(ax, axis_name, p, i, d, color_main):
             ax.set_title(f"{axis_name.upper()} Command (m/s)")
             lp = min(len(t), len(p), len(i), len(d))
