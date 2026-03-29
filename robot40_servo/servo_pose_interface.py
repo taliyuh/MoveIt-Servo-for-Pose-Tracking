@@ -657,6 +657,8 @@ class ServoPoseInterface(Node):
         twist.header.stamp = self.get_clock().now().to_msg()
         self.twist_pub.publish(twist)
         self.current_linear_vel = np.zeros(3)
+        self.current_angular_vel = np.zeros(3)
+
 def main(args=None):
     rclpy.init(args=args)
     node = ServoPoseInterface()
