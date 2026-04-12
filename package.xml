@@ -7,7 +7,6 @@
   <maintainer email="bartlomiej.hryniewski@gmail.com">Bartłomiej Hryniewski</maintainer>
   <license>MIT</license>
 
-  <buildtool_depend>ament_python</buildtool_depend>
 
   <depend>rclcpp</depend>
   <depend>geometry_msgs</depend>

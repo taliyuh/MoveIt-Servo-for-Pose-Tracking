@@ -3,14 +3,20 @@
 import os
 import yaml
 from launch import LaunchDescription
-from launch.substitutions import Command, PathJoinSubstitution
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import Command, PathJoinSubstitution, LaunchConfiguration
 from launch_ros.substitutions import FindPackageShare
-from launch_ros.actions import Node
-from ament_index_python.packages import get_package_share_directory
+from launch_ros.actions import Node, ComposableNodeContainer
+from launch_ros.descriptions import ComposableNode
+from ament_index_python.packages import get_package_share_directory, PackageNotFoundError
 
 
 def load_yaml(package_name, file_path):
-    package_path = get_package_share_directory(package_name)
+    try:
+        package_path = get_package_share_directory(package_name)
+    except PackageNotFoundError:
+        return None
+    
     absolute_file_path = os.path.join(package_path, file_path)
     try:
         with open(absolute_file_path, "r") as file:
@@ -20,6 +26,14 @@ def load_yaml(package_name, file_path):
 
 
 def generate_launch_description():
+    use_sim_time = LaunchConfiguration('use_sim_time', default='true')
+    
+    declare_use_sim_time = DeclareLaunchArgument(
+        'use_sim_time',
+        default_value='true',
+        description='Use simulation (Gazebo) clock if true'
+    )
+    
     robot_description_content = Command([
         'xacro ', 
         PathJoinSubstitution([
@@ -67,6 +81,7 @@ def generate_launch_description():
             robot_description,
             robot_description_semantic,
             kinematics_yaml,
+            {"use_sim_time": use_sim_time},
         ],
         output="screen",
     )
@@ -76,7 +91,8 @@ def generate_launch_description():
         executable="servo_pose_node",
         name="servo_pose_interface",
         parameters=[
-            {"control_rate": 30.0},
+            {"use_sim_time": use_sim_time},
+            {"control_rate": 100.0},
             {"auto_start": False},
             
             {"derivative_filter_alpha": 0.1}, 
@@ -101,7 +117,7 @@ def generate_launch_description():
             # limits
             {"min_linear_vel": 0.0}, 
             {"min_angular_vel": 0.05},
-            {"max_linear_vel": 0.4}, # tested up to 0.4
+            {"max_linear_vel": 0.3}, # tested up to 0.4
             {"max_angular_vel": 1.0}, # tested up to 1.0
             {"position_tolerance": 0.001},   
             {"orientation_tolerance": 0.005},
@@ -113,6 +129,7 @@ def generate_launch_description():
     )
     
     return LaunchDescription([
+        declare_use_sim_time,
         servo_node,
         servo_interface_node,
     ])

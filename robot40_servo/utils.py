@@ -127,3 +127,11 @@ def pose_distance(pose1: Pose, pose2: Pose) -> tuple:
     ori_dist = np.linalg.norm(r_error.as_rotvec())
     
     return pos_dist, ori_dist
+
+class colours:
+    GREEN = '\033[92m'
+    YELLOW = '\033[93m'
+    RED = '\033[91m'
+    BLUE = '\033[94m'
+    CYAN = '\033[96m'
+    RESET = '\033[0m'
