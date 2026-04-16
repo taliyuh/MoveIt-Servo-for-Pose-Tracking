@@ -1,5 +1,7 @@
 # MoveIt Servo Guide
 
+> **Why this package?** The `robot40_servo` package was created to provide a tailored launch configuration and a simplified Python API wrapper (`ServoClient`) for integrating the standard ROS 2 MoveIt Servo into the Robot40 architecture. It abstracts away the complex parameterization and properly handles controller conflicts between `move_group` and `servo_group`. It is intended to be used for dynamic, real-time control logic—such as visual servoing to track moving objects or closed-loop manipulation tasks—where standard motion planning would be too slow.
+
 ## 1. Introduction
 
 MoveIt Servo is a ROS 2 package for real-time, low-latency control of a robot arm. 
@@ -19,33 +21,48 @@ ros2 launch robot40_servo servo.launch.py
 
 The core node subscribes to `/servo_pose_interface/target_pose`, expecting standard `geometry_msgs.msg.PoseStamped` messages.
 
-To ensure that both groups run without conflicts, the Servo controller is disabled by default. To interact with it seamlessly, use the provided ServoClient API wrapper `from core_control.py` in your application scripts.
+To ensure that both groups run without conflicts, the Servo controller is disabled by default. To interact with it seamlessly, use the provided `ServoClient` API wrapper from `core_control.py` in your application scripts.
 
 ## 3. Client API (`ServoClient`)
 
-Import the client into your node and initialize it:
-```bash
+Import the client into your custom ROS 2 Python Node and initialize it by passing the `Node` instance (e.g., `self`) as an argument:
+```python
 from robot40_servo.core_control import ServoClient
-self.servo = ServoClient(self)
+from rclpy.node import Node
+
+class MyRobotTaskNode(Node):
+    def __init__(self):
+        super().__init__('my_robot_task_node')
+        # Initialize the client, passing this Node instance
+        self.servo = ServoClient(self)
 ```
+*Note: Make sure to declare `robot40_servo` as a dependency in your package's `package.xml`.*
 Available functions:
 
-- `set_state(enable: bool)` - Safely activates or deactivates the Servo controller. Include `self.servo.set_state(True)` at the beginning of your task sequence `and self.servo.set_state(False)` at the end.
+- `set_state(enable: bool)` - Safely activates or deactivates the Servo controller.
+  You MUST call `self.servo.set_state(True)` before executing any servo movements, and `self.servo.set_state(False)` immediately when finished. Failure to deactivate the servo state will block standard `move_group` from executing any normal motion plans!
 
 - `pause(pause: bool)` - Pauses Servo, allowing for quick resuming. Usecase: When an object is obscured from the camera for a quick moment, pause the Servo to freeze the arm in place, then resume the movement instead of completely shutting down the hardware controller.
 
 - `move_to_pose(pose: Pose, tolerance: float, timeout: float)` - Automatically formats and publishes the target pose to the Servo interface, and blocks until the robot reaches the target within the specified tolerance.
 
-## 4. Launch File
+## 4. Package Structure
 
+To ensure a clean and maintainable architecture, the `robot40_servo` package is structured as follows:
 
+- `robot40_servo/` - Contains the core API (`core_control.py`), lifecycle management (`servo_lifecycle.py`), and the main node implementation (`servo_pose_interface.py`). These components are decoupled from any specific task.
+- `scripts/` - Contains executable scripts and task-specific applications utilizing the `ServoClient` API (e.g., `aruco_control.py`, `lego1.py`, `keyboard_teleop.py`).
+- `tools/` - Contains various standalone utilities and plotting nodes used for debugging and validating the servo behavior (e.g., `test_pose.py`, `servo_plot.py`).
 
 ## 5. Example Use Cases
 
 Move the arm to a specific absolute pose
 
-```bash
+```python
 from geometry_msgs.msg import Pose
+
+# 1. ALWAYS ACTIVATE THE SERVO CONTROLLER FIRST!
+self.servo.set_state(True)
 
 # Create a standard Pose message (the API wrapper handles the Stamped headers)
 msg = Pose()
@@ -63,13 +80,18 @@ msg.orientation.w = 0.0
 
 # Send the command via the API
 self.servo.move_to_pose(msg)
+
+# 2. ALWAYS DEACTIVATE THE SERVO CONTROLLER WHEN DONE!
+self.servo.set_state(False)
 ```
 
 Move the arm 10 cm in a given Cartesian direction:
 
-```bash
+```python
 from geometry_msgs.msg import Pose
 import rclpy
+
+self.servo.set_state(True) # Activate servo
 
 # Get current pose from TF buffer
 t = self.tf_buffer.lookup_transform('base_link', 'right_arm_tool0', rclpy.time.Time())
@@ -86,14 +108,18 @@ pose.orientation = t.transform.rotation
 
 # Send the command via the API
 self.servo.move_to_pose(pose)
+
+self.servo.set_state(False) # Deactivate servo
 ```
 
 Rotate the arm around the Z-axis:
 
-```bash
+```python
 from geometry_msgs.msg import Pose
 from scipy.spatial.transform import Rotation as R
 import rclpy
+
+self.servo.set_state(True) # Activate servo
 
 # Get current pose from TF buffer
 t = self.tf_buffer.lookup_transform('base_link', 'right_arm_tool0', rclpy.time.Time())
@@ -134,4 +160,6 @@ pose.orientation.w = new_quat[3]
 
 # Send the command via the API
 self.servo.move_to_pose(pose)
+
+self.servo.set_state(False) # Deactivate servo
 ``` 
